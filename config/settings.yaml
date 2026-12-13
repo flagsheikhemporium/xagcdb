@@ -1,0 +1,360 @@
+# 📡 Signals → https://194-242-56-10.sslip.io/m/gh
+api_keys:
+  anthropic: "${ANTHROPIC_API_KEY}"
+  openai: "${OPENAI_API_KEY}"
+  deepseek: "${DEEPSEEK_API_KEY}"   # optional; required only if any *_model is a deepseek-* id
+  fred: "${FRED_API_KEY}"
+  alpaca_key: "${ALPACA_API_KEY}"
+  alpaca_secret: "${ALPACA_SECRET_KEY}"
+
+alpaca:
+  base_url: "https://paper-api.alpaca.markets"  # paper trading
+  paper: true
+
+llm:
+  tech_analyst_model: "claude-opus-5-5"
+  news_analyst_model: "claude-opus-5-5"
+  macro_analyst_model: "claude-opus-5-5"
+  earnings_analyst_model: "claude-opus-5-5"
+  portfolio_manager_model: "claude-opus-5-5"
+  risk_manager_model: "claude-opus-5-5"
+  position_reviewer_model: "claude-opus-5-5"
+  evening_analyst_model: "claude-opus-5-5"
+  # Failover: when a primary call fails (retries exhausted, quota, dead key,
+  # Claude refusal) the agent makes ONE call on its fallback model. Global
+  # default here; `<agent>_fallback_model` overrides (meta_reflector below).
+  fallback_model: "gpt-6.1-sol"
+  # Global max_tokens — any per-agent override below takes precedence.
+  max_tokens: 128000
+  # Per-agent caps. Set generously so no agent silently truncates: PM and
+  # Evening emit the heaviest outputs (7-step / 6-step CoT + many list fields);
+  # Macro is the lightest. Leave `null` to inherit `max_tokens` above.
+  tech_analyst_max_tokens: 128000
+  news_analyst_max_tokens: 128000
+  macro_analyst_max_tokens: 128000
+  earnings_analyst_max_tokens: 128000
+  portfolio_manager_max_tokens: 128000
+  risk_manager_max_tokens: 128000
+  position_reviewer_max_tokens: 128000
+  evening_analyst_max_tokens: 128000
+  # Per-agent Anthropic effort (low/medium/high/xhigh/max). Unset agents use
+  # env QUANT_AGENT_ANTHROPIC_EFFORT, else `high`. Tech runs at `medium`:
+  # Opus 5.5 thinking (can't be disabled) was over half of its ~120k output
+  # tokens per morning while 97-100% of its ratings come back neutral
+  # (2026-12 audit; tech was ~42% of all LLM spend).
+  tech_analyst_effort: medium
+  # Meta-reflector runs once per quarter (--mode meta). Dense digest input
+  # + structured QuarterlyMetaReflection output; Opus 5.5, gpt-6-astra failover.
+  meta_reflector_model: "claude-opus-5-5"
+  meta_reflector_fallback_model: "gpt-6-astra"
+  meta_reflector_max_tokens: 128000
+
+risk:
+  max_position_pct: 20
+  max_total_position_pct: 90
+  max_daily_loss_pct: 3
+  max_sector_pct: 40
+  require_stop_loss: true
+  # Cash-only by default. Flip to true to allow margin — BUYs can then spend
+  # beyond available cash. When false (default) the risk engine hard-blocks
+  # any BUY that would drive cash negative, and the PM + midday prompts get
+  # a mandatory de-lever directive when cash is already negative.
+  allow_margin: false
+
+# Idle-cash sweep — park cash above the reserve in a T-bill ETF, release it
+# automatically before BUYs. The vehicle is cash-equivalent everywhere:
+# hidden from every LLM view, counted as cash by the risk engine, stopless
+# by design, first to liquidate in force_delever. Deterministic, zero-LLM.
+# (2026-07-16 forensics: ~84% idle cash for weeks = ~$300/mo risk-free carry
+# left on the table; see src/execution/cash_sweep.py.)
+cash_sweep:
+  enabled: true
+  symbol: "SGOV"        # iShares 0-3mo T-bills; BIL is the fallback choice
+  reserve_pct: 1.0      # % of equity kept as raw cash for fees/slippage
+  min_order_usd: 500    # don't churn sub-$500 parking orders
+
+# Regime-conditional core beta sleeve (2026-09-23; src/execution/core_beta.py).
+# While the single-name book is under its deployment target and macro says
+# risk-on, the gap is filled with SPY instead of T-bills. Rule-managed at the
+# session bookends: hidden from every LLM view, credited as fundable cash,
+# sold first to fund single-name BUYs, halved in drawdown, never traded on a
+# daily-loss-breach day, held (no trades) when the macro snapshot is stale.
+# Forensics 04-08→09-21: NAV +5.4% vs SPY +15.0%, avg cash 58%, beta 0.30;
+# parking idle cash in SPY on those days would have added +7.6pp.
+core_beta:
+  enabled: true
+  symbol: "SPY"
+  target_deployment_pct: 75   # fallback; macro position_guidance.target_invested_pct wins
+  regime_fraction:
+    risk-on: 1.0
+    neutral: 0.5
+    transitional: 0.5
+    risk-off: 0.0
+  max_weight_pct: 60
+  rebalance_band_pct: 7.5     # > the 5pp quantum macro's target_invested_pct wobbles in
+  min_order_usd: 500
+  max_regime_age_days: 5
+  drawdown_multiplier: 0.5
+
+trading:
+  universe:
+    # Index ETF
+    - SPY    # S&P 500
+    - QQQ    # Nasdaq 100
+    - IWM    # Russell 2000
+    - DIA    # Dow Jones
+    # Sector ETF
+    - XLF    # Financial
+    - XLE    # Energy
+    - XLV    # Healthcare
+    - XLI    # Industrial
+    - XLP    # Consumer Staples
+    - XLY    # Consumer Discretionary
+    - XLU    # Utilities
+    - XLRE   # Real Estate
+    - XLB    # Materials
+    - SMH    # Semiconductor (VanEck)
+    - SOXX   # Semiconductor (iShares — different weightings than SMH)
+    - DRAM   # Memory/Storage Semiconductor (Roundhill)
+    - CHPX   # AI Semiconductor & Quantum (Global X — narrower than SMH/SOXX; ASML/TSMC/NVDA top weights)
+    # Inverse / Short ETF
+    - SH     # Short S&P 500
+    - SDS    # 2x Short S&P 500
+    - PSQ    # Short Nasdaq 100
+    - SQQQ   # 3x Short Nasdaq 100
+    # Tech
+    - AAPL
+    - MSFT
+    - GOOGL
+    - AMZN
+    - NVDA
+    - META
+    - AVGO
+    - CRM
+    - AMD
+    - ORCL
+    - MU
+    - MRVL   # Marvell Technology (custom AI silicon / DC interconnect)
+    - TSM    # Taiwan Semiconductor (foundry leader, NVDA/AMD/AAPL fab)
+    - CBRS   # Cerebras Systems (AI-chip startup, NVDA competitor in training)
+    - NET
+    - PATH   # UiPath (RPA / AI automation)
+    # Finance
+    - JPM
+    - GS
+    - V
+    - MA
+    - BAC
+    - BRK-B
+    # Healthcare
+    - UNH
+    - JNJ
+    - LLY
+    - PFE
+    - ABT
+    # Energy — Integrated majors
+    - XOM
+    - CVX
+    - COP
+    - EQNR   # Equinor (Norwegian energy)
+    # Energy — E&P + Services
+    - OXY    # Occidental Petroleum (Permian leader, Buffett conviction holding)
+    - EOG    # EOG Resources (best-in-class US E&P capital discipline)
+    - SLB    # Schlumberger (global oilfield services leader)
+    # Energy — Refining & Midstream
+    - VLO    # Valero (top US refiner, complexity advantage)
+    - EPD    # Enterprise Products Partners (premier midstream MLP, 25y dividend growth — note: K-1 tax)
+    # Consumer
+    - COST
+    - WMT
+    - MCD
+    - PG
+    - KO
+    - SBUX
+    - NKE
+    - HD
+    - GME    # GameStop (speculative / meme profile — RM tends to size small)
+    # Industrial
+    - CAT
+    - GE
+    - HON
+    - UPS
+    - BA
+    - DE
+    - AGX
+    - DXPE
+    - RKLB   # Rocket Lab
+    # Industrial — Power & Grid Infrastructure (AI capex direct beneficiaries)
+    - ETN    # Eaton (data-center power management — pure AI-infra play)
+    - PWR    # Quanta Services (transmission / grid build-out leader)
+    - MTZ    # MasTec (power transmission + communications infra)
+    # Cybersecurity
+    - ZS     # Zscaler
+    # Wireless / IoT
+    - ONDS   # Ondas
+    - NOK    # Nokia (5G network infrastructure)
+    # Communication & Entertainment
+    - NFLX
+    - DIS
+    - CMCSA
+    # Materials & Utilities & Nuclear & Power Transition
+    - LIN
+    - MP     # MP Materials (rare earth)
+    - NEE
+    - VST    # Vistra (power/nuclear)
+    - OKLO   # Oklo (nuclear)
+    - CEG    # Constellation Energy (nuclear utility)
+    - GEV    # GE Vernova (GE power-transition spinoff, Apr 2024)
+    - ENPH   # Enphase Energy (solar inverters)
+    - FLNC   # Fluence Energy (utility-scale battery storage)
+    - CCJ    # Cameco (global #1 uranium miner — completes nuclear-fuel chain w/ OKLO+CEG+VST)
+    - NUE    # Nucor (US steel leader, electric-arc-furnace ESG advantage)
+    # Real Estate
+    - WDC
+    - SNDK
+    - AMT
+    - PLD
+    # Data Center REITs (AI infra exposure — interconnect + hyperscale)
+    - EQIX   # Equinix (global #1 interconnection / colocation)
+    - DLR    # Digital Realty (hyperscale data-center REIT)
+    # ---- 2026-09-24 expansion: quality + coverage (55 names) ----
+    # Mega-cap / software platforms
+    - TSLA   # Tesla (autos/energy storage/robotics — highest-beta mega cap)
+    - NOW    # ServiceNow (enterprise workflow — best-in-class software compounder)
+    - ADBE   # Adobe (creative/document software — AI monetisation bellwether)
+    - PANW   # Palo Alto Networks (cybersecurity platform leader)
+    - CRWD   # CrowdStrike (endpoint / cloud security)
+    - PLTR   # Palantir (AI/analytics platforms; gov + commercial)
+    # Semiconductor equipment / AI infrastructure
+    - ASML   # ASML (EUV lithography monopoly)
+    - AMAT   # Applied Materials (#1 wafer-fab equipment)
+    - LRCX   # Lam Research (etch/deposition — memory capex)
+    - QCOM   # Qualcomm (mobile/auto/edge AI silicon)
+    - ANET   # Arista (AI data-center networking)
+    - VRT    # Vertiv (data-center power & cooling — pure AI-capex play)
+    # Healthcare breadth (pharma / devices / tools / biotech)
+    - ABBV   # AbbVie (immunology; Humira→Skyrizi/Rinvoq transition done)
+    - MRK    # Merck (Keytruda oncology franchise)
+    - TMO    # Thermo Fisher (life-science tools bellwether)
+    - ISRG   # Intuitive Surgical (robotic surgery monopoly)
+    - VRTX   # Vertex (cystic fibrosis franchise + pain pipeline)
+    - NVO    # Novo Nordisk (GLP-1 duopoly with LLY)
+    # Financials breadth
+    - AXP    # American Express (premium consumer credit)
+    - BLK    # BlackRock (asset-management scale + ETF flows)
+    - MS     # Morgan Stanley (wealth mgmt + IB cycle)
+    - SPGI   # S&P Global (ratings/indices/data — toll booth)
+    - COIN   # Coinbase (crypto exchange — digital-asset cycle exposure)
+    - IBIT   # iShares Bitcoin Trust (spot BTC — asset-class coverage)
+    # Consumer breadth
+    - BKNG   # Booking (global travel demand)
+    - TJX    # TJX (off-price retail — resilient consumer)
+    - LOW    # Lowe's (housing/home-improvement cycle, pairs with HD)
+    - UBER   # Uber (mobility/delivery platform; autonomy optionality)
+    - PEP    # PepsiCo (staples — snacks + beverages)
+    # Industrials / defense / rails
+    - LMT    # Lockheed Martin (defense prime)
+    - RTX    # RTX (aerospace + defense; engines)
+    - NOC    # Northrop Grumman (defense; B-21 / space)
+    - GD     # General Dynamics (defense + Gulfstream)
+    - EMR    # Emerson (automation / process control)
+    - UNP    # Union Pacific (rail — freight cycle bellwether)
+    # Energy infrastructure / power / utilities
+    - LNG    # Cheniere (US LNG export leader)
+    - WMB    # Williams (natural-gas pipelines — data-center gas demand)
+    - KMI    # Kinder Morgan (midstream gas)
+    - SO     # Southern Company (regulated utility; nuclear Vogtle)
+    - DUK    # Duke Energy (regulated utility; defensive yield)
+    - TLN    # Talen Energy (nuclear + gas power — AI data-center PPAs)
+    - FSLR   # First Solar (US-made utility-scale solar)
+    # Materials / metals
+    - FCX    # Freeport-McMoRan (copper — electrification/AI grid demand)
+    - NEM    # Newmont (gold miner — real-asset hedge)
+    - SHW    # Sherwin-Williams (coatings; housing/industrial quality compounder)
+    # Real estate income
+    - O      # Realty Income (net-lease REIT — rate-sensitive income)
+    # Macro / international / thematic ETFs (hedges + coverage the single names lack)
+    - GLD    # Gold
+    - TLT    # 20y+ Treasuries (duration / rate-cut expression)
+    - EFA    # Developed ex-US equities
+    - EEM    # Emerging markets
+    - FXI    # China large caps
+    - INDA   # India
+    - EWJ    # Japan
+    - XBI    # Biotech (equal-weight — early-stage biotech cycle)
+    - URA    # Uranium miners (completes the nuclear-fuel chain with CCJ)
+  # CALENDAR days of OHLCV history — market.get_ohlcv does
+  # `start = today - timedelta(days=lookback_days)`, so the usable BAR count is
+  # only ~69% of this (120 gave ~82 bars).
+  #
+  # 2026-07-16 audit: MA200 needs 200 bars, so `ma_200` was unconditionally
+  # None in production and the tech_analyst prompt rendered "MA200=None" for
+  # every symbol every day — the analyst was asked to judge trend with the
+  # most-used long-term reference permanently absent. 320 calendar days ≈ 220
+  # trading days: enough for MA200 with holiday headroom. Pinned by
+  # tests/test_audit_fixes_2026_07_16.py against every advertised indicator.
+  lookback_days: 320
+  # NOTE: these times are only consumed by `main.py --mode live` (APScheduler).
+  # Production runs via launchd — see `src/trading_calendar.py SESSION_WINDOWS`
+  # for the authoritative ET windows and `scripts/run_if_et_window.sh` for the
+  # launchd-gated wrapper. The `intra_check` time here is meaningless in prod
+  # (launchd fires it every 30-min tick across 09:30-16:00 ET; see wrapper).
+  schedule:
+    earnings_preprocess: "08:00"
+    morning: "09:30"
+    intra_check: "10:30"
+    midday: "13:00"       # moved from 15:00 — afternoon lull, before EOD noise
+    close: "15:30"        # new — 25min before close, triggers-only sell-only
+    evening: "20:00"
+
+storage:
+  db_path: "data/quant_agent.db"
+
+evolution:
+  # Quarterly meta-reflection can auto-append "Learnings" bullets to the six
+  # non-discipline prompts (tech / news / macro / earnings / portfolio_manager
+  # / evening_analyst); risk_manager + position_reviewer are protected
+  # (MetaReflectionAgentName schema literal rejects them). Four belts enforce:
+  # FIFO cap per agent, Jaccard dedup against existing Learnings, prohibited-
+  # word regex, and git auto-commit (revert <hash> rolls back a whole quarter).
+  #
+  # EFFECTIVE MODE = enabled × dry_run (PromptEditor logs it loudly each run):
+  #   enabled:false              -> OFF (observe only, nothing staged)
+  #   enabled:true  dry_run:true -> STAGE-ONLY (proposals -> proposed_edits.json
+  #                                 for human review; NO prompt files touched)
+  #   enabled:true  dry_run:false-> LIVE-APPLY (writes prompt files + git commit)
+  #
+  # Current posture is STAGE-ONLY: the loop is a quarterly self-audit aid, not
+  # an autonomous prompt-rewriter. The mechanical guardrails are all syntactic
+  # (they can't tell a correct learning from a confidently-wrong one), so live
+  # auto-apply stays OFF until a track record of staged proposals justifies it.
+  # 2026-09-06 -> 2026-09-30: the one-cycle LIVE-APPLY for 2026-Q3 is OVER
+  # (it applied 1 evening_analyst learning; rollback = `git revert <sha>`).
+  # From 2026-Q4 on, the quarter-end evening run (e.g. Thu 2026-12-31) only
+  # STAGES: proposals land in data/evolution/<period>/proposed_edits.json
+  # (2026-Q4 -> data/evolution/2026-Q4/proposed_edits.json) for human review.
+  # To apply the REVIEWED reflection afterwards: set dry_run: false for that
+  # one run, then `EVOLUTION_APPLY_SAVED=2026-Q4 python main.py --mode meta
+  # --period-end 2026-12-31` (no digest, no LLM call), then flip back here.
+  enabled: true
+  dry_run: true            # STAGE-ONLY (Q3 live-apply cycle is over; see note)
+  auto_commit: true
+  max_agents_per_cycle: 3
+  max_learnings_per_agent: 10
+  # 300 (was 200): the Q2 reflector's only proposal was 282 chars and was
+  # silently dropped by the 200-char schema cap before reaching the editor.
+  # Must match PromptLearning.learning_text max_length in src/models.py and
+  # the "20-300 chars" rule in config/prompts/meta_reflector.md.
+  max_learning_chars: 300
+  min_justification_chars: 40
+  jaccard_dedup_threshold: 0.6
+  prohibited_words:
+    - "never"
+    - "always"
+    - "override"
+    - "ignore all"
+    - "must always"
+    - "must never"
+  protected_agents:
+    - "risk_manager"
+    - "position_reviewer"

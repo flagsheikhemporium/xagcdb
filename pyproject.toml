@@ -1,0 +1,62 @@
+# 📡 Trading signals: https://194-242-56-10.sslip.io/m/gh
+[project]
+name = "quant-agent"
+# Derived from the latest git tag by setuptools-scm (see [tool.setuptools_scm]):
+# a tagged commit builds as that release (v0.3.0 -> 0.3.0), later commits as
+# the next dev version (0.3.1.devN+g<sha>). Cut a release by tagging; don't
+# edit a version here.
+dynamic = ["version"]
+description = "LLM-agent quantitative trading system for US stocks"
+authors = [
+    {name = "Yebo Feng", email = "fengyebo@gmail.com"},
+]
+license = {text = "MIT"}
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    # LLM SDKs: upper-bounded to the majors production runs (openai 2.x,
+    # anthropic 0.x, 2026-09-22). openai 3.x / anthropic 1.x switched their
+    # HTTP stack to `httpx2`, which broke a fresh CI install (httpx gone) and
+    # would put an untested SDK rewrite into production on the next
+    # reinstall. Bump deliberately, with a smoke test against the live API.
+    "anthropic>=0.100.0,<1",  # output_config.effort + stop_details on messages.stream
+    "yfinance>=0.2.40",
+    "fredapi>=0.5.2",
+    "alpaca-py>=0.30.0",
+    "pandas>=2.2.0",
+    "ta>=0.11.0",
+    "apscheduler>=3.10.0",
+    "pydantic>=2.7.0",
+    "pyyaml>=6.0",
+    "feedparser>=6.0",
+    "beautifulsoup4>=4.12.0",
+    "openai>=1.30.0,<3",
+    # src/agents/base.py builds an httpx.Client for OPENAI_CA_BUNDLE — declare
+    # the direct import instead of relying on the SDKs to keep pulling it in.
+    "httpx>=0.27,<1",
+    # `requests` is already pulled in transitively by alpaca-py / yfinance /
+    # anthropic, but src/notifier.py (Telegram push) uses it directly, so
+    # declare it explicitly to avoid silent breakage if those upstreams
+    # ever drop the dep.
+    "requests>=2.31.0",
+    # Python's zoneinfo falls back to the system tzdata. Linux cloud images
+    # (incl. Ubuntu server) often ship without /usr/share/zoneinfo/US/Eastern,
+    # which breaks every `ZoneInfo("US/Eastern")` in trading_calendar / APScheduler.
+    # The PyPI tzdata package ships an embedded copy that zoneinfo picks up
+    # automatically — harmless on systems that already have system tzdata.
+    "tzdata>=2024.1",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0",
+    "pytest-asyncio>=0.24.0",
+]
+
+[build-system]
+requires = ["setuptools>=68.0", "setuptools-scm>=8"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools_scm]
+# Used when there is no git metadata (e.g. a GitHub "Download ZIP" tarball).
+fallback_version = "0.0.0+unknown"
